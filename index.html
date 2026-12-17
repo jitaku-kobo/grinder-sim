@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CNC 円筒研削盤 シミュレータ</title>
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body data-state="reset">
+<div id="loading">3D 表示の部品（three.js）を読み込んでいます…<br><small>初回はインターネット接続が必要です</small></div>
+
+<header class="topbar">
+  <div class="brand"><span class="logo">G</span>CNC 円筒研削盤 シミュレータ<small>ストレート形 CG-30 ・ FANUC 系 NC ・ センタ間 ・ 砥石 φ405×40 ・ 定寸装置</small></div>
+  <div class="tb-actions">
+    <select id="sampleSel" title="サンプルプログラム（編集モードで読み込み）"></select>
+    <span class="tb-grp"><span class="tb-lbl">プログラム</span>
+      <button id="btnOpen" title="NC プログラムのファイル（.nc など）を読み込んで一覧に入れる">開く</button>
+      <button id="btnSave" title="左の欄のプログラムを .nc ファイルとしてダウンロード">保存</button></span>
+    <span class="tb-grp"><span class="tb-lbl">状態</span>
+      <button id="btnStateSave" title="砥石・補正・ワーク座標・プログラム一覧・機械の位置・設定をまとめて 1 つのファイル（.json）にダウンロード">保存</button>
+      <button id="btnStateLoad" title="保存した状態のファイル（.json）を読み込んで、その状態から始める">読込</button>
+      <button id="btnInit" title="機械の位置・砥石・ワーク・ワークシフト・補正などを初期の状態に戻す（プログラムはそのまま）">初期化</button></span>
+    <button id="btnNewWork" title="ワークを研削前の新品に交換（停止中のみ）">ワーク交換</button>
+    <button id="btnCodes" title="使える G コード・M コードの一覧">G/M コード</button>
+    <button id="btnHelp">使い方</button>
+    <input type="file" id="fileInput" accept=".nc,.txt,.tap,.gcode,.ngc,.cnc,.eia,.min" hidden>
+    <input type="file" id="stateInput" accept=".json,application/json" hidden>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- 左: プログラム -->
+  <section class="panel left">
+    <div class="split" id="split" title="ドラッグで左の欄の幅を変える（ダブルクリックで元の幅）"></div>
+    <div class="panel-title prog-head">
+      <select id="progSel" title="NC のメモリにあるプログラム（選んだものがメモリ運転の対象）"></select>
+      <button id="btnNewProg" class="mini" title="新しいプログラムを作る">新規</button>
+      <button id="btnCopyProg" class="mini" title="今のプログラムを別の O 番号でコピー">コピー</button>
+      <button id="btnDelProg" class="mini" title="今のプログラムを削除">削除</button>
+    </div>
+    <div id="progInfo" class="prog-info muted"></div>
+    <div id="progState" class="prog-state"></div>
+    <div id="editHint" class="edit-hint">編集するときはモードを［編集］にします</div>
+    <div class="editor">
+      <div class="gutter" id="gutter"></div>
+      <div class="code-wrap">
+        <div class="hl" id="hlLine"><span id="hlSub"></span></div>
+        <textarea id="code" spellcheck="false" wrap="off" autocomplete="off" autocapitalize="off"></textarea>
+      </div>
+      <div id="subView" class="sub-view" hidden>
+        <div class="sub-body" id="subBody"></div>
+      </div>
+    </div>
+    <div id="mdiBox" class="mdi-box" hidden>
+      <div class="panel-title">MDI（入力したブロックをサイクルスタートで実行）</div>
+      <textarea id="mdi" spellcheck="false" wrap="off" placeholder="例: G28 U0.&#10;M33&#10;T0101"></textarea>
+    </div>
+    <div class="panel-title">メッセージ <button id="btnClearMsg" class="mini">クリア</button></div>
+    <ul id="msgList" class="msgs"></ul>
+  </section>
+
+  <!-- 中央: 3D表示 -->
+  <section class="viewport">
+    <div id="three"></div>
+    <div class="vp-top"><span class="blk-label">実行ブロック</span><code id="curBlock">—</code></div>
+    <div class="vp-right">
+      <div class="vp-views" id="views"></div>
+      <button id="btnPath" class="vp-toggle" title="工具経路（早送り＝橙の点線、切削送り＝水色）の表示を切り替え（キー P）">経路 表示</button>
+    </div>
+    <div id="alarmBanner" class="alarm-banner" hidden></div>
+    <div class="vp-legend">
+      <span><i class="lg rapid"></i>早送り</span>
+      <span><i class="lg feed"></i>切削送り</span>
+      <span class="muted">左ドラッグ: 回転 ／ 右ドラッグ: 移動 ／ ホイール: ズーム</span>
+    </div>
+  </section>
+
+  <!-- 右: CNC 画面＋機械操作盤 -->
+  <section class="panel right">
+    <div class="cnc">
+      <div class="cnc-head"><span id="scrTitle">位置（総合）</span><span id="scrProg">O----  N-----</span></div>
+      <div class="cnc-body">
+        <div class="scr" id="scrPos">
+          <div class="pos4">
+            <div><h4>相対座標</h4><table><tr><th>U</th><td id="rlx"></td></tr><tr><th>W</th><td id="rlz"></td></tr></table></div>
+            <div><h4>絶対座標</h4><table><tr><th>X</th><td id="abx"></td></tr><tr><th>Z</th><td id="abz"></td></tr></table></div>
+            <div><h4>機械座標</h4><table><tr><th>X</th><td id="mcx"></td></tr><tr><th>Z</th><td id="mcz"></td></tr></table></div>
+            <div><h4>残移動量</h4><table><tr><th>X</th><td id="dgx"></td></tr><tr><th>Z</th><td id="dgz"></td></tr></table></div>
+          </div>
+          <div class="pos-info">
+            <div><span>実送り</span><b id="iF">0</b><small>mm/min</small></div>
+            <div><span>工作主軸</span><b id="iS">0</b><small>min⁻¹</small></div>
+            <div><span>砥石</span><b id="iW">0</b><small>min⁻¹</small></div>
+            <div><span>周速</span><b id="iV">0</b><small>m/s</small></div>
+            <div class="gauge-box"><span>定寸</span><b id="iG">---</b><small>µm</small></div>
+            <div><span>Q'</span><b id="iQ">0</b><small>mm³/mm·s</small></div>
+            <div><span>T</span><b id="iT">0000</b><small id="iTn"></small></div>
+            <div><span>サイクル</span><b id="cycTime">00:00.0</b></div>
+            <div><span>加工数</span><b id="iParts">0</b></div>
+          </div>
+          <div class="modal-line" id="modalLine">G00 G18 G21 G54 G97 G98</div>
+          <div class="ref-lamps">原点復帰 <i id="refX">X</i><i id="refZ">Z</i>
+            <button id="btnOrigin" class="mini" title="相対座標を 0 にする（オリジン）">相対を 0 に</button></div>
+          <div class="tail-line"><span id="tailSt" class="tail-st"></span></div>
+        </div>
+        <div class="scr" id="scrOfs" hidden>
+          <table class="ofs-tbl ofs-g">
+            <thead><tr><th>番号</th><th>X 形状</th><th>Z 形状</th><th>X 摩耗</th><th>Z 摩耗</th></tr></thead>
+            <tbody id="ofsBody"></tbody>
+          </table>
+          <p class="note" id="ofsNote2"></p>
+          <div class="row-btns"><button id="btnMeasure" class="mini" title="今の砥石の外径（補正が思っている値）とワークの長さから、補正 01・02 を入れ直す">砥石とワークから入れ直す</button></div>
+          <p class="note">T0101 = 砥石の<b>左の側面</b>を基準、T0102 = <b>右の側面</b>を基準にした補正です（Z 形状の差 = 砥石の幅）。X は直径値で、X 摩耗に −0.002 を入れると径が 0.002 小さく仕上がります。Z0 = ワークの右端（心押し側）。</p>
+        </div>
+        <div class="scr" id="scrWcs" hidden>
+          <table class="ofs-tbl wcs-tbl">
+            <thead><tr><th></th><th>X（直径）</th><th>Z</th></tr></thead>
+            <tbody id="wcsBody"></tbody>
+          </table>
+          <p class="note">ワークシフト量です（通常は 0）。原点（X0 = ワークの中心、Z0 = ワークの右端）は補正の形状で決まります。</p>
+        </div>
+        <div class="scr" id="scrVar" hidden>
+          <div class="var-tabs" id="varTabs"><button data-v="now" class="on">今の行</button><button data-v="list">一覧</button></div>
+          <div id="varAll" hidden>
+            <div class="var-listbar">
+              <select id="varRange">
+                <option value="1">ローカル #1〜#33</option>
+                <option value="100">コモン #100〜#199</option>
+                <option value="500">保持型 #500〜#999</option>
+              </select>
+              <label>番号<input id="varJump" type="number" min="1" max="999" step="1" placeholder="#"></label>
+            </div>
+            <div class="var-list" id="varList"></div>
+            <p class="note">番号順に全部。空欄は「空」（値が入っていない）で、0 とは別です（X#1 の #1 が空なら X は指令しなかったことになる）。#100〜#199・#500〜#999 は運転していないときに値を入れられます。#100〜#199 は次の運転にも残り、電源を切る（ページを開き直す）と空に戻ります（パラメータで RESET でも空にできる）。#500〜#999 は電源を切っても残ります。空にするときは値を消して Enter。</p>
+          </div>
+          <div id="varNow">
+          <div class="var-cur" id="varCur">—</div>
+          <div class="var-sec"><h5>今の行で使っている変数</h5><div id="varLine" class="var-grid"></div></div>
+          <div class="var-sec"><h5 id="varLocTitle">ローカル変数 #1〜#33</h5><div id="varLoc" class="var-grid"></div></div>
+          <div class="var-sec"><h5>コモン変数 #100〜#199</h5><div id="varCom" class="var-grid"></div></div>
+          <div class="var-sec"><h5>位置</h5><div id="varSys" class="var-grid"></div></div>
+          <div class="var-sec"><h5>保持型 #500〜#999</h5><div id="varKeep" class="var-grid"></div></div>
+          </div>
+        </div>
+        <div class="scr" id="scrAlm" hidden>
+          <ul id="almList" class="alm-list"></ul>
+        </div>
+        <div class="scr" id="scrWhl" hidden>
+          <table class="ofs-tbl whl-tbl"><tbody id="whlBody"></tbody></table>
+          <p class="note">砥石は回転数を自動で上げ下げして、小さくなっても周速を一定（定格）に保ちます。ドレッシングで外周が削られると、補正 01・02 の X が自動で直ります。定寸装置は砥石台に付いていて、砥石の幅の中心の位置でワークの径を測ります（M50 前進・M51 後退、P9101 の K1）。</p>
+        </div>
+      </div>
+      <div class="cnc-status"><span id="stMode">REF</span><span id="stRun">****</span><span id="stMtn">***</span><span id="stAlm" class="alm"></span><span id="stClock"></span></div>
+      <div class="softkeys">
+        <button data-scr="scrPos" class="on">位置</button>
+        <button data-scr="scrOfs">補正</button>
+        <button data-scr="scrWcs">ワーク座標</button>
+        <button data-scr="scrWhl">砥石</button>
+        <button data-scr="scrVar">変数</button>
+        <button data-scr="scrAlm">アラーム</button>
+      </div>
+      <div class="cnc-keys"><button id="btnReset" class="reset-key">RESET</button></div>
+    </div>
+
+    <!-- 機械操作盤 -->
+    <div class="mop">
+      <div class="mop-row modes" id="modeSel">
+        <button data-mode="EDIT">編集<i></i></button>
+        <button data-mode="MEM">メモリ<i></i></button>
+        <button data-mode="MDI">MDI<i></i></button>
+        <button data-mode="REF">原点復帰<i></i></button>
+        <button data-mode="JOG">ジョグ<i></i></button>
+        <button data-mode="HND">ハンドル<i></i></button>
+      </div>
+      <div class="mop-row run-btns">
+        <button id="btnStart" class="op start">サイクル<br>スタート</button>
+        <button id="btnHold" class="op hold">フィード<br>ホールド</button>
+        <button id="btnEmg" class="emg" title="非常停止（押すとロック、もう一度で解除）"><span>非常停止</span></button>
+      </div>
+      <div class="mop-row toggles">
+        <button id="btnSingle" class="tg">シングル<br>ブロック</button>
+        <button id="btnSkip" class="tg">ブロック<br>スキップ</button>
+        <button id="btnOpt" class="tg">オプショナル<br>ストップ</button>
+        <button id="btnDoor" class="tg">扉<br>開／閉</button>
+        <button id="btnTail" class="tg" title="心押し台の前進（センタでワークを支える）／後退（ワークを外す）">心押し<br>前進／後退</button>
+      </div>
+      <div class="mop-row toggles t2">
+        <button id="btnGauge" class="tg" title="定寸装置のアームを下ろして今の径を測る／上げる">定寸装置 前進／後退</button>
+      </div>
+      <div class="mop-row dials">
+        <label>送りオーバライド<select id="feedOv"></select></label>
+        <label>早送りオーバライド<select id="rapidOv"><option value="1">F0</option><option value="25">25%</option><option value="50">50%</option><option value="100" selected>100%</option></select></label>
+        <label>工作主軸オーバライド<select id="spOv"></select></label>
+      </div>
+      <div class="mop-row manual" id="manualBox">
+        <div class="jog">
+          <div class="jog-grid">
+            <span></span><button data-jog="x+" title="砥石台を後退（奥へ）">+X</button><span></span>
+            <button data-jog="z-" title="テーブルを右へ（砥石が主軸台の方へ）">−Z</button><button id="btnRapidJog" class="tg rapid-key" title="押しながらジョグで早送り">早送り</button><button data-jog="z+">+Z</button>
+            <span></span><button data-jog="x-">−X</button><span></span>
+          </div>
+          <label>ジョグ送り<select id="jogFeed"></select></label>
+        </div>
+        <div class="hnd">
+          <div class="hnd-sel">
+            <div class="seg" id="hndAxis"><button data-v="x">X</button><button data-v="z">Z</button></div>
+            <div class="seg" id="hndMul"><button data-v="1">×1</button><button data-v="10">×10</button><button data-v="100">×100</button></div>
+          </div>
+          <div class="wheel-wrap">
+            <svg id="wheel" viewBox="-60 -60 120 120" width="118" height="118">
+              <circle r="56" class="w-rim"/><g id="wheelRot"><circle r="46" class="w-face"/><g id="wheelTicks"></g><circle cx="0" cy="-32" r="7" class="w-knob"/></g>
+            </svg>
+            <div class="wheel-btns"><button id="hndMinus" class="mini">−</button><button id="hndPlus" class="mini">＋</button></div>
+          </div>
+        </div>
+      </div>
+      <div class="mop-row spindle">
+        <span class="lbl">工作主軸</span><button id="spCW" class="tg">正転</button><button id="spStop">停止</button>
+        <span class="lbl">砥石</span><button id="whOn" class="tg">起動</button><button id="whOff">停止</button>
+        <span class="lbl">クーラント</span><button id="clOn" class="tg">ON</button><button id="clOff">OFF</button>
+      </div>
+    </div>
+
+    <details class="simset" open>
+      <summary>シミュレータの設定</summary>
+      <div class="ovr-row"><label>シミュレーション速度</label></div>
+      <div class="seg" id="speedSeg"><button data-v="1">×1</button><button data-v="3">×3</button><button data-v="10">×10</button><button data-v="50">×50</button><button data-v="0">最大</button></div>
+      <div class="tabs">
+        <button data-tab="tWheel">砥石</button>
+        <button data-tab="tStock">ワーク</button>
+        <button data-tab="tView">表示</button>
+        <button data-tab="tParam">パラメータ</button>
+      </div>
+      <div class="tab" id="tWheel">
+        <p class="note">一般砥石（WA60K 相当のビトリファイド）φ405×40、穴 φ127。使用限度径 φ305。新品は少し振れがあるので、使う前にドレッシングします。研削すると少しずつ減ります（研削比 60 として計算）。</p>
+        <button id="btnNewWheel" class="mini wide-btn">砥石を新品に交換</button>
+      </div>
+      <div class="tab" id="tStock" hidden>
+        <div class="form">
+          <label>ワーク<select id="workSel"></select><span></span></label>
+          <label>分解能<select id="stRes">
+            <option value="0.05">0.05 mm（標準）</option>
+            <option value="0.1">0.1 mm（軽量）</option>
+          </select><span></span></label>
+        </div>
+        <label class="chk"><input type="checkbox" id="stAutoMeas"> ワークを変えたら補正 01・02 も入れ直す</label>
+        <button id="btnStock" class="mini wide-btn">適用してワーク交換</button>
+        <p class="note">焼入れした軸（旋削済み、研削代は直径で 0.3mm）を両センタで支え、左端のケレ（回し金）を主軸台の回し板で回します。プログラムの Z0 = ワークの右端、X は直径。</p>
+      </div>
+      <div class="tab" id="tView" hidden>
+        <label class="chk"><input type="checkbox" id="vPath"> 砥石の経路を表示</label>
+        <label class="chk"><input type="checkbox" id="vCover"> カメラ側のカバーを隠す</label>
+        <label class="chk"><input type="checkbox" id="vChips"> 火花を出す</label>
+        <button id="btnClearChips" class="mini">火花・クーラントを消す</button>
+      </div>
+      <div class="tab" id="tParam" hidden>
+        <label class="chk"><input type="checkbox" id="pGauge"> 定寸装置あり（砥石台に固定。M50 / M51、P9101 の K1）</label>
+        <label class="chk"><input type="checkbox" id="pDefl"> 研削のたわみを計算する（送り込むと少し削り残り、スパークアウトで戻る）</label>
+        <label class="chk"><input type="checkbox" id="pLinRapid"> 早送りを直線補間型にする（オフ＝各軸が別々に動く非直線型）</label>
+        <label class="chk"><input type="checkbox" id="pResetCommons"> RESET でコモン変数 #100〜#199 を空にする（オフ＝電源を切るまで残る）</label>
+        <label class="chk"><input type="checkbox" id="pNeedRef"> 電源投入後は原点復帰が必要（インクリメンタル検出器）。オフ＝アブソリュート検出器で原点復帰は不要</label>
+        <p class="note">早送り 10,000 mm/min・加速度 1,500 mm/s²、工作主軸 最高 500 min⁻¹、砥石 周速 33 m/s（最高 2,200 min⁻¹）、ストローク X360（半径）/ Z760、たわみの時定数 0.35 秒。</p>
+      </div>
+    </details>
+  </section>
+</main>
+
+<div id="helpDlg" class="modal" hidden>
+  <div class="modal-box">
+    <button class="modal-close" id="helpClose" title="閉じる">×</button>
+    <h2>使い方</h2>
+    <p><b>まず通す例</b>：上の「サンプル」→「ドレッシング」を選ぶ → モード［メモリ］→［サイクルスタート］。次に「プランジ研削（φ50 と φ40）」で同じように。</p>
+    <ol>
+      <li><b>機械の形</b>：砥石台は奥にあって <b>X（前後）だけ</b>動きます。ワーク・主軸台・心押し台・ドレッサはテーブルに載っていて、テーブルが <b>Z（左右）</b>に動きます（−Z でワークが右へ動き、砥石が主軸台の方へ寄る）。</li>
+      <li><b>原点復帰</b>：既定はアブソリュート検出器なので不要です。パラメータで「必要」にしたときは、モード［原点復帰］→ ジョグの <b>+X</b> → <b>+Z</b>。</li>
+      <li><b>プログラム</b>：モード［編集］で左の欄に入力。X は<b>直径値</b>、Z0 は<b>ワークの右端</b>、送りは<b>毎分送り（G98、mm/min）</b>です。T0101 = 砥石の左の側面、T0102 = 右の側面が基準。</li>
+      <li><b>研削の順番</b>：<code>M33</code>（砥石 起動。定格の回転に上がるまで待つ）→ <code>M03 S150</code>（工作主軸）→ <code>M08</code>（クーラント）→ 研削サイクル → <code>M05 M09</code>。砥石や工作物が止まったまま当てるとアラーム。</li>
+      <li><b>ドレッシング</b>：<code>G65 P9201 A0.01 K3 F200</code>（1 回 0.01mm を 3 回）。テーブル右端のダイヤモンドで砥石の外周をなで、補正 01・02 の X を<b>自動で直します</b>。新品の砥石は振れがあるので、まずドレッシング。</li>
+      <li><b>定寸装置</b>（パラメータで「あり」）：砥石台に付いていて、砥石の幅の中心でワークの径を測ります。<code>G65 P9101 … K1</code> にすると、粗研 → 精研 → スパークアウトの切り替えを<b>ゲージの信号</b>で行います（補正が少しずれていても寸法になる）。位置の画面の「定寸」に目標からの差（µm）が出ます。</li>
+      <li><b>たわみ</b>：送り込んでいる間は砥石とワークが少し逃げて削り残し、送りを止める（スパークアウト）と戻りながら削れます。火花が減っていくのが見えます。</li>
+      <li><b>手動</b>：［ジョグ］は押している間だけ動きます（［早送り］を ON で早送り）。［ハンドル］は軸と倍率を選んで回します。ワーク交換は砥石台を後退させてから［心押し 後退］→［ワーク交換］→［心押し 前進］。</li>
+      <li><b>マクロを追う</b>：CNC 画面の［変数］で止まっている行の変数が見られます。［一覧］は番号順に全部。左の欄の幅は境目をドラッグで変えられます。</li>
+      <li><b>状態</b>：上の［状態 保存］で砥石・補正・プログラム一覧・機械の位置・設定を 1 つのファイル（.json）に、［読込］で戻します。［初期化］は機械の位置・砥石・ワーク・補正などを最初に戻します。</li>
+    </ol>
+    <h3>アラームになること</h3>
+    <ul class="note-list">
+      <li>早送りで砥石がワークに当たる／砥石が止まったまま当てる／工作物が回っていないまま研削する</li>
+      <li>切込みの送りが速すぎる（比研削量 Q' が 9 を超えると過負荷、3 を超えると焼けの注意）／Z で段に向かって砥石の側面を当てる</li>
+      <li>砥石が主軸台・回し板・センタ・ケレ・心押し台・ドレッサの台に当たる</li>
+      <li>ドレス量が大きすぎる（1 回 0.05mm まで）／砥石が使用限度径を下回る</li>
+      <li>定寸装置を下ろしたまま段のある所へ Z を動かす／定寸の信号が入らない</li>
+      <li>扉が開いている・心押し台が後退しているときのサイクルスタート・主軸の起動</li>
+    </ul>
+    <h3>前提と簡略化</h3>
+    <ul class="note-list">
+      <li>この機械（CG-30）はこのシミュレータのための架空の機械です。研削サイクル P9101・P9102・P9201 の書式と M コード（M33・M35・M50・M51）は<b>このシミュレータ独自</b>のものです（実機の研削サイクルは機械メーカーごとに違います）。アラーム番号は FANUC 系に似せたもので、「SIM」が付くものはシミュレータ独自の検出です。</li>
+      <li>ワークは回転体（軸方向 0.05mm ごとの外半径）、砥石は幅方向 0.5mm ごとの外周の半径で持ちます。砥石の角の R、側面での研削（肩の研削）、アンギュラ形、内面研削はありません。</li>
+      <li>たわみは「送りの速さ × 時定数」だけ削り残す簡単なモデルです。熱変位・面粗さ・びびり・ワークのたわみ（長い軸の中ぶくれ）は計算しません。研削比は一定です。</li>
+      <li>回転の見た目は遅くしています。火花の量は削れる速さに比べて出しています。</li>
+    </ul>
+  </div>
+</div>
+
+<div id="codesDlg" class="modal" hidden>
+  <div class="modal-box">
+    <button class="modal-close" data-close="codesDlg" title="閉じる">×</button>
+    <h2>使える G コード・M コード</h2>
+    <h3>G コード</h3>
+    <table class="codes">
+      <tr><th>G00</th><td>位置決め（早送り）。既定は各軸が別々に動く非直線型</td></tr>
+      <tr><th>G01</th><td>直線補間（F = mm/min。砥石の進む速さ。X 方向は半径で考えた速さ）</td></tr>
+      <tr><th>G02 / G03</th><td>円弧補間（R または I・K）</td></tr>
+      <tr><th>G04</th><td>ドウェル（X・U 秒 または P ミリ秒）。スパークアウトに使う</td></tr>
+      <tr><th>G20 / G21</th><td>インチ / ミリ</td></tr>
+      <tr><th>G28</th><td>中間点を経由してリファレンス点へ（例: G28 U0.）</td></tr>
+      <tr><th>G53</th><td>機械座標で位置決め（1 ブロックだけ）</td></tr>
+      <tr><th>G54〜G59</th><td>ワーク座標系（ワークシフト量）</td></tr>
+      <tr><th>G65 P L 引数</th><td>マクロ呼び出し（下の研削サイクルも G65 で呼ぶ）</td></tr>
+      <tr><th>G97 / G98</th><td>回転数一定 / 毎分送り（電源投入時は G98）</td></tr>
+    </table>
+    <h3>研削サイクル（この機械のメーカーマクロ。書式はこのシミュレータ独自）</h3>
+    <table class="codes">
+      <tr><th>G65 P9101</th><td><b>プランジ研削</b>。X(仕上げ径) Z(砥石の位置) A(取り代・直径) F(粗研送り) [B(精研代・直径、0.02)] [E(精研送り、F/4)] [C(エアカット送り、F×5)] [D(スパークアウト 秒、1.5)] [K1(定寸装置を使う)] [Q(精研終了の信号・直径、0.002)]。開始点の X から：Z へ早送り → X＋A＋0.2 まで早送り → エアカット C → 粗研 F → 精研 E → スパークアウト D → 開始点の X へ戻る</td></tr>
+      <tr><th>G65 P9102</th><td><b>トラバース研削</b>。X(仕上げ径) Z(左の折り返し) R(右の折り返し) A(取り代) I(粗の切込み/折り返し・直径) F(トラバース速度) [B(精研代、0)] [J(精の切込み、I/2)] [D(スパークアウトの往復数、2)]。往復の両端で切り込み、終わったら開始点の X へ戻る</td></tr>
+      <tr><th>G65 P9201</th><td><b>ドレッシング</b>。A(1 回のドレス量・半径、0.05 まで) [K(回数、1)] [F(なでる速さ、200)]。テーブル右端のダイヤモンドへ動いて K 回なで、補正 01・02 の X を直して開始点の X へ戻る</td></tr>
+    </table>
+    <h3>M コード</h3>
+    <table class="codes">
+      <tr><th>M00 / M01</th><td>プログラムストップ / オプショナルストップ</td></tr>
+      <tr><th>M02 / M30</th><td>プログラム終了（M30 で加工数 ＋1）</td></tr>
+      <tr><th>M03 / M05</th><td>工作主軸 正転 / 停止（S = 回転数 min⁻¹、最高 500）</td></tr>
+      <tr><th>M08 / M09</th><td>クーラント ON / OFF</td></tr>
+      <tr><th>M33 / M35</th><td>砥石軸 起動 / 停止（この機械の M コード。起動は定格の回転に上がるまで待つ）</td></tr>
+      <tr><th>M50 / M51</th><td>定寸装置 前進 / 後退（この機械の M コード。前進した位置の径を 0 として測る）</td></tr>
+      <tr><th>M98 P / M99</th><td>サブプログラム呼び出し / 戻り</td></tr>
+    </table>
+    <h3>T コード・カスタムマクロ</h3>
+    <table class="codes">
+      <tr><th>T0101 / T0102</th><td>補正 01（砥石の左の側面が基準）/ 02（右の側面が基準）</td></tr>
+      <tr><th>#1〜#33 / #100〜 / #500〜</th><td>ローカル / コモン / 保持型（ブラウザに保存）</td></tr>
+      <tr><th>#5001 #5002 / #5021 #5022</th><td>今の X Z（ワーク）/ 機械座標（読むだけ）</td></tr>
+      <tr><th>#3000 / #3006</th><td>アラームで止める / メッセージを出して止める</td></tr>
+      <tr><th>式・制御</th><td>+ − * / [ ] MOD SIN COS TAN ATAN SQRT ABS ROUND FIX FUP、IF [ ] GOTO / THEN、WHILE [ ] DO m … END m</td></tr>
+    </table>
+    <p class="note">旋盤の固定サイクル（G70〜G76・G90・G92・G94）、G96、G99、ノーズR補正はこの機械では使えません（アラーム）。</p>
+  </div>
+</div>
+
+<script src="js/i18n.js"></script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+window.THREE = THREE;
+window.OrbitControls = OrbitControls;
+window.RoomEnvironment = RoomEnvironment;
+window.RoundedBoxGeometry = RoundedBoxGeometry;
+const files = ['js/samples.js', 'js/gcode.js', 'js/stock.js', 'js/machine.js', 'js/app.js'];
+(function next(i) {
+  if (i >= files.length) { document.getElementById('loading').remove(); return; }
+  const s = document.createElement('script');
+  s.src = files[i];
+  s.onload = () => next(i + 1);
+  s.onerror = () => { document.getElementById('loading').textContent = tl('{0} を読み込めませんでした', files[i]); };
+  document.body.appendChild(s);
+})(0);
+</script>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "0dfe81b4d3fd4384960cbb2185b3362d"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>
